@@ -17,6 +17,7 @@ var (
 	dibSection = gdi32.NewProc("CreateDIBSection")
 	monoBitmap = gdi32.NewProc("CreateBitmap")
 	killObject = gdi32.NewProc("DeleteObject")
+	fgWindow   = user32.NewProc("GetForegroundWindow")
 	getDC      = user32.NewProc("GetDC")
 	releaseDC  = user32.NewProc("ReleaseDC")
 )
@@ -70,6 +71,15 @@ func badgeWindow() uintptr {
 		return o
 	}
 	return h
+}
+
+func Focused() bool {
+	h := badgeWindow()
+	if h == 0 {
+		return true
+	}
+	fg, _, _ := fgWindow.Call()
+	return fg == h
 }
 
 func badgeLoop() {

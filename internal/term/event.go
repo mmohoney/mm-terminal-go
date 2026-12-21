@@ -4,6 +4,7 @@ const (
 	KeyEv = iota + 1
 	MouseEv
 	ResizeEv
+	FocusEv
 )
 
 const (
@@ -34,6 +35,7 @@ type Event struct {
 	Button int
 	Wheel  int
 	Move   bool
+	Focus  bool
 	Double bool
 	W, H   int
 }

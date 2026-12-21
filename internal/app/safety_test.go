@@ -93,3 +93,30 @@ func TestLogoutStopsRenewal(t *testing.T) {
 		t.Fatal("renewal must be refused after sign-out")
 	}
 }
+
+func TestUnreadCountsWhileUnfocused(t *testing.T) {
+	a, x, _ := bare()
+	a.open(x)
+	a.Names["bob"] = "bob"
+	focus := false
+	a.focused = func() bool { return focus }
+	a.onPosted(&api.Post{ID: "u1", UserID: "bob", ChannelID: "x", Message: "hello", CreateAt: 9})
+	for len(a.Tasks) > 0 {
+		(<-a.Tasks)()
+	}
+	if x.Unread != 1 || a.unreadTotal() != 1 {
+		t.Fatalf("unfocused window must keep the message unread: unread=%d total=%d", x.Unread, a.unreadTotal())
+	}
+	focus = true
+	a.handle(term.Event{Kind: term.FocusEv, Focus: true})
+	if x.Unread != 0 || a.unreadTotal() != 0 {
+		t.Fatalf("regaining focus should clear it: unread=%d", x.Unread)
+	}
+	a.onPosted(&api.Post{ID: "u2", UserID: "bob", ChannelID: "x", Message: "again", CreateAt: 10})
+	for len(a.Tasks) > 0 {
+		(<-a.Tasks)()
+	}
+	if x.Unread != 0 {
+		t.Fatal("a focused window at the bottom reads new messages at once")
+	}
+}

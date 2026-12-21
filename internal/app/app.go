@@ -150,12 +150,13 @@ type App struct {
 	loggedOut  atomic.Bool
 	sessMu     sync.Mutex
 	runEditor  func(string, string) error
+	focused    func() bool
 	exitOnKey  bool
 	title      string
 }
 
 func New(con Console) *App {
-	a := &App{runEditor: sysx.RunEditor, seen: map[string]bool{}, drafts: map[string]draft{}, con: con, Names: map[string]string{}, byID: map[string]*Chan{}, Tasks: make(chan func(), 256), theme: themes[0], histIx: -1, dirty: true, set: store.DefaultSettings()}
+	a := &App{focused: sysx.Focused, runEditor: sysx.RunEditor, seen: map[string]bool{}, drafts: map[string]draft{}, con: con, Names: map[string]string{}, byID: map[string]*Chan{}, Tasks: make(chan func(), 256), theme: themes[0], histIx: -1, dirty: true, set: store.DefaultSettings()}
 	a.W, a.H = con.Size()
 	return a
 }
@@ -689,7 +690,7 @@ func (a *App) setMark(ch *Chan, ps []*api.Post) {
 }
 
 func (a *App) canAck(ch *Chan) bool {
-	return ch == a.Cur && a.thr == nil && a.scroll == 0 && a.over == nil && a.pick == nil && ch.Loaded && !ch.Window && !ch.Hold && !ch.Loading
+	return a.focused() && ch == a.Cur && a.thr == nil && a.scroll == 0 && a.over == nil && a.pick == nil && ch.Loaded && !ch.Window && !ch.Hold && !ch.Loading
 }
 
 func (a *App) ackIfVisible() {

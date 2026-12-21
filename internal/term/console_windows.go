@@ -50,13 +50,13 @@ func Open() (*Console, error) {
 	setMode.Call(uintptr(in), uintptr(0x8|0x10|0x80))
 	setMode.Call(uintptr(out), uintptr(0x1|0x4))
 	setOutCP.Call(65001)
-	os.Stdout.WriteString("\x1b[?1049h\x1b[?25l")
+	os.Stdout.WriteString("\x1b[?1049h\x1b[?25l\x1b[?1004h")
 	go c.pump()
 	return c, nil
 }
 
 func (c *Console) Close() {
-	os.Stdout.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
+	os.Stdout.WriteString("\x1b[?1004l\x1b[0m\x1b[?25h\x1b[?1049l")
 	setMode.Call(uintptr(c.in), uintptr(c.inMode))
 	setMode.Call(uintptr(c.out), uintptr(c.outMode))
 }
@@ -99,6 +99,8 @@ func (c *Console) pump() {
 				if ev, ok := c.mouseEvent(e.Event[:]); ok {
 					c.Events <- ev
 				}
+			case 0x10:
+				c.Events <- Event{Kind: FocusEv, Focus: e.Event[0] != 0}
 			case 4:
 				w, h := c.Size()
 				c.Events <- Event{Kind: ResizeEv, W: w, H: h}
