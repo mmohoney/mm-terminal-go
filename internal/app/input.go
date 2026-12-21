@@ -18,6 +18,7 @@ func (a *App) handle(ev term.Event) {
 	defer a.ackIfVisible()
 	switch ev.Kind {
 	case term.FocusEv:
+		a.focusSeen, a.focusState = true, ev.Focus
 	case term.ResizeEv:
 		a.W, a.H = ev.W, ev.H
 		a.frame.Reset()

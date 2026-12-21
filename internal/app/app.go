@@ -151,6 +151,8 @@ type App struct {
 	sessMu     sync.Mutex
 	runEditor  func(string, string) error
 	focused    func() bool
+	focusSeen  bool
+	focusState bool
 	exitOnKey  bool
 	title      string
 }
@@ -689,8 +691,15 @@ func (a *App) setMark(ch *Chan, ps []*api.Post) {
 	}
 }
 
+func (a *App) hasFocus() bool {
+	if a.focusSeen {
+		return a.focusState
+	}
+	return a.focused()
+}
+
 func (a *App) canAck(ch *Chan) bool {
-	return a.focused() && ch == a.Cur && a.thr == nil && a.scroll == 0 && a.over == nil && a.pick == nil && ch.Loaded && !ch.Window && !ch.Hold && !ch.Loading
+	return a.hasFocus() && ch == a.Cur && a.thr == nil && a.scroll == 0 && a.over == nil && a.pick == nil && ch.Loaded && !ch.Window && !ch.Hold && !ch.Loading
 }
 
 func (a *App) ackIfVisible() {

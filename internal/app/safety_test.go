@@ -94,6 +94,25 @@ func TestLogoutStopsRenewal(t *testing.T) {
 	}
 }
 
+func TestFocusEventsDecideUnread(t *testing.T) {
+	a, x, _ := bare()
+	a.open(x)
+	a.Names["bob"] = "bob"
+	a.focused = func() bool { return true }
+	a.handle(term.Event{Kind: term.FocusEv, Focus: false})
+	a.onPosted(&api.Post{ID: "f1", UserID: "bob", ChannelID: "x", Message: "away", CreateAt: 9})
+	for len(a.Tasks) > 0 {
+		(<-a.Tasks)()
+	}
+	if x.Unread != 1 {
+		t.Fatalf("a focus-lost event must keep the message unread, unread=%d", x.Unread)
+	}
+	a.handle(term.Event{Kind: term.FocusEv, Focus: true})
+	if x.Unread != 0 {
+		t.Fatal("focus returning must clear it")
+	}
+}
+
 func TestUnreadCountsWhileUnfocused(t *testing.T) {
 	a, x, _ := bare()
 	a.open(x)

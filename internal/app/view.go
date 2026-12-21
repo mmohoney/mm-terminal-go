@@ -321,6 +321,9 @@ func (a *App) View() ([]string, int, int, bool) {
 	if a.offline {
 		status += "  [reconnecting]"
 	}
+	if !a.hasFocus() {
+		status += "  [window not focused]"
+	}
 	rows[1+bodyH] = sgr(cells.Fit(" "+status, W, true), t.Dim)
 
 	var cx, cy int
