@@ -1,0 +1,95 @@
+package app
+
+import (
+	"net/http"
+	"testing"
+
+	"tc/internal/api"
+	"tc/internal/term"
+)
+
+func TestTinyHeightsNeverPanic(t *testing.T) {
+	for h := 1; h <= 8; h++ {
+		for _, w := range []int{1, 5, 20, 80} {
+			a, x, _ := bare()
+			a.open(x)
+			a.H, a.W = h, w
+			a.input = []rune("one\ntwo\nthree\nfour\nfive\nsix\nseven")
+			a.pos = len(a.input)
+			a.View()
+			a.openOver(helpText)
+			a.View()
+			a.over = nil
+			a.prompt = &prompt{label: "Password: ", secret: true}
+			a.View()
+			a.prompt = nil
+			a.openSwitcher()
+			a.View()
+		}
+	}
+}
+
+func TestFailedItemsKeptApartAndRecoverable(t *testing.T) {
+	a, x, y := bare()
+	a.open(x)
+	a.input, a.pos = []rune("typing now"), 10
+	a.restore(x, draft{text: []rune("old reply"), reply: "root9", key: "x"}, false, "rejected")
+	if string(a.input) != "typing now" || len(a.failed) != 1 {
+		t.Fatalf("input=%q failed=%d", string(a.input), len(a.failed))
+	}
+	a.restore(y, draft{text: []rune("maybe sent"), key: "y"}, true, "timeout")
+	if len(a.failed) != 2 || !a.failed[1].uncertain {
+		t.Fatal("uncertain delivery must wait for an explicit choice")
+	}
+	a.recoverFailed()
+	if string(a.input) != "typing now" {
+		t.Fatal("recover must not overwrite what is being typed")
+	}
+	a.input, a.pos = nil, 0
+	a.recoverFailed()
+	if string(a.input) != "old reply" || a.replyID != "root9" || len(a.failed) != 1 {
+		t.Fatalf("recover: %q %q %d", string(a.input), a.replyID, len(a.failed))
+	}
+	a.discardFailed()
+	if len(a.failed) != 0 {
+		t.Fatal("discard")
+	}
+}
+
+func TestDeleteNeedsYAndDiesOnNavigation(t *testing.T) {
+	a, x, y := bare()
+	a.side = []sideRow{{ch: x}, {ch: y}}
+	a.open(x)
+	x.Posts = []*api.Post{{ID: "own", UserID: "me", ChannelID: "x", Message: "m", CreateAt: 1}}
+	a.selPost = x.Posts[0]
+	a.key(term.Event{Kind: term.KeyEv, Rune: 'd'})
+	if a.confirm == nil {
+		t.Fatal("no confirmation")
+	}
+	a.key(term.Event{Kind: term.KeyEv, VK: term.VKEnter})
+	if a.confirm != nil {
+		t.Fatal("Enter must cancel, only y deletes")
+	}
+	a.selPost = x.Posts[0]
+	a.key(term.Event{Kind: term.KeyEv, Rune: 'd'})
+	a.open(y)
+	if a.confirm != nil {
+		t.Fatal("navigation must cancel the pending delete")
+	}
+}
+
+func TestLogoutStopsRenewal(t *testing.T) {
+	t.Setenv("TC_APPDATA", t.TempDir())
+	a, _, _ := bare()
+	a.Cl.HTTP.Transport = reviewTransport(func(r *http.Request) (*http.Response, error) {
+		return auditResponse(401, "{}")
+	})
+	a.armRenew(a.Cl)
+	a.logout()
+	if !a.loggedOut.Load() {
+		t.Fatal("not marked signed out")
+	}
+	if a.Cl.Renew() == nil {
+		t.Fatal("renewal must be refused after sign-out")
+	}
+}

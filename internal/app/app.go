@@ -1,0 +1,823 @@
+package app
+
+import (
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"tc/internal/api"
+	"tc/internal/cells"
+	"tc/internal/store"
+	"tc/internal/sysx"
+	"tc/internal/term"
+)
+
+type Console interface {
+	Size() (int, int)
+	Write(string)
+	SetTitle(string)
+}
+
+type Chan struct {
+	api.Channel
+	Display  string
+	Unread   int64
+	Mentions int64
+	Posts    []*api.Post
+	Loaded   bool
+	Loading  bool
+	All      bool
+	MarkAt   int64
+	Muted    bool
+	Ver      int
+	Hold     bool
+	Window   bool
+}
+
+type sideRow struct {
+	text string
+	ch   *Chan
+	head bool
+}
+
+type draft struct {
+	text        []rune
+	pos         int
+	edit, reply string
+	files       []staged
+	key         string
+}
+
+type failedSend struct {
+	d         draft
+	chID      string
+	why       string
+	uncertain bool
+}
+
+type prompt struct {
+	label  string
+	secret bool
+	fn     func(string)
+}
+
+type App struct {
+	Cl     *api.Client
+	Sess   *store.Session
+	Me     api.User
+	Team   api.Team
+	Teams  []api.Team
+	Names  map[string]string
+	Chans  []*Chan
+	byID   map[string]*Chan
+	Cur    *Chan
+	Tasks  chan func()
+	Quit   bool
+	NoLive bool
+
+	con     Console
+	frame   term.Frame
+	W, H    int
+	theme   Theme
+	dirty   bool
+	input   []rune
+	pos     int
+	hist    []string
+	histIx  int
+	scroll  int
+	side    []sideRow
+	sideTop int
+	prompt  *prompt
+	flash   string
+	flashAt time.Time
+	editID  string
+	replyID string
+	quitAt  time.Time
+	viewAt  time.Time
+	cache   struct {
+		ch   *Chan
+		ver  int
+		w    int
+		mark int64
+		out  []mline
+	}
+	sockGen                        int
+	ready                          bool
+	over                           []string
+	msgs                           []mline
+	visStart, visPad, paneX, paneW int
+	sel                            struct {
+		on             bool
+		drag           bool
+		ar, ac, fr, fc int
+	}
+	selPost *api.Post
+	confirm *struct {
+		text string
+		fn   func()
+	}
+	other      map[string]*api.TeamUnread
+	set        store.Settings
+	editorBusy bool
+	otherAt    time.Time
+	cats       []api.Category
+	drafts     map[string]draft
+	after      []func()
+	offline    bool
+	badge      int
+	pick       *picker
+	backPick   *picker
+	prev       *Chan
+	navFrom    *Chan
+	keepBack   bool
+	keepFrom   bool
+	thr        *thread
+	typing     map[string]map[string]time.Time
+	typedAt    time.Time
+	staged     []staged
+	flags      map[string]bool
+	upCancel   func()
+	uploading  bool
+	comp       *comp
+	histDraft  string
+	failed     []failedSend
+	navGen     int
+	teamGen    int
+	seen       map[string]bool
+	flagBusy   map[string]bool
+	loggedOut  atomic.Bool
+	sessMu     sync.Mutex
+	runEditor  func(string, string) error
+	exitOnKey  bool
+	title      string
+}
+
+func New(con Console) *App {
+	a := &App{runEditor: sysx.RunEditor, seen: map[string]bool{}, drafts: map[string]draft{}, con: con, Names: map[string]string{}, byID: map[string]*Chan{}, Tasks: make(chan func(), 256), theme: themes[0], histIx: -1, dirty: true, set: store.DefaultSettings()}
+	a.W, a.H = con.Size()
+	return a
+}
+
+func (a *App) post(f func()) { a.Tasks <- f }
+
+func (a *App) setFlash(s string, secs int) {
+	a.flash = cells.Line(s)
+	a.flashAt = time.Now().Add(time.Duration(secs) * time.Second)
+	a.dirty = true
+}
+
+func (a *App) Run(events <-chan term.Event) {
+	a.Sess = store.Load()
+	a.set = store.LoadSettings()
+	a.theme = themeByName(a.set.Theme)
+	go a.boot()
+	timer := time.NewTimer(time.Hour)
+	for !a.Quit {
+		a.draw()
+		var wait <-chan time.Time
+		if due := a.nextWake(); !due.IsZero() {
+			d := time.Until(due)
+			if d < 0 {
+				d = 0
+			}
+			timer.Reset(d)
+			wait = timer.C
+		}
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			a.handle(ev)
+		case f := <-a.Tasks:
+			f()
+		case <-wait:
+			now := time.Now()
+			if !a.flashAt.IsZero() && !now.Before(a.flashAt) {
+				a.flashAt = time.Time{}
+				a.flash = ""
+			}
+			a.pruneTyping(now)
+			a.dirty = true
+		}
+		if wait != nil && !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}
+}
+
+func (a *App) nextWake() time.Time {
+	w := a.flashAt
+	if t := a.typingWake(); !t.IsZero() && (w.IsZero() || t.Before(w)) {
+		w = t
+	}
+	return w
+}
+
+func (a *App) boot() {
+	s := a.Sess
+	if s != nil && s.Server != "" {
+		cl := api.New(s.Server)
+		a.armRenew(cl)
+		if s.Token != "" || s.Password != "" {
+			if s.Token != "" {
+				cl.SetToken(s.Token)
+			} else if cl.Login(s.Login, s.Password) != nil {
+				a.post(a.askLogin)
+				return
+			}
+			if me, err := cl.Me(); err == nil {
+				a.post(func() { a.Cl = cl; a.Me = *me; a.loadAll() })
+				return
+			}
+		}
+		a.post(func() { a.Cl = cl; a.askLogin() })
+		return
+	}
+	a.post(a.askServer)
+}
+
+func (a *App) sessCopy() (store.Session, bool) {
+	a.sessMu.Lock()
+	defer a.sessMu.Unlock()
+	if a.Sess == nil {
+		return store.Session{}, false
+	}
+	return *a.Sess, true
+}
+
+func (a *App) saveSess() {
+	if a.loggedOut.Load() {
+		return
+	}
+	if s, ok := a.sessCopy(); ok {
+		_ = store.Save(&s)
+	}
+}
+
+func (a *App) armRenew(cl *api.Client) {
+	cl.Relogin = func() error {
+		s, ok := a.sessCopy()
+		if a.loggedOut.Load() || !ok || s.Password == "" {
+			return api.ErrNoLogin
+		}
+		if err := cl.Login(s.Login, s.Password); err != nil {
+			return err
+		}
+		if a.loggedOut.Load() {
+			go func() { _ = cl.Logout() }()
+			return api.ErrNoLogin
+		}
+		a.sessMu.Lock()
+		if a.Sess != nil {
+			a.Sess.Token = cl.Token()
+		}
+		a.sessMu.Unlock()
+		a.saveSess()
+		if a.loggedOut.Load() {
+			_ = store.Forget()
+			go func() { _ = cl.Logout() }()
+			return api.ErrNoLogin
+		}
+		return nil
+	}
+}
+
+func (a *App) askServer() {
+	a.prompt = &prompt{label: "Server address (for example https://example.com): ", fn: func(v string) {
+		u, err := api.ParseServer(v)
+		if err != nil {
+			a.setFlash(err.Error(), 6)
+			a.askServer()
+			return
+		}
+		a.Cl = api.New(u)
+		a.armRenew(a.Cl)
+		a.Sess = &store.Session{Server: u, Theme: a.theme.Name}
+		a.askLogin()
+	}}
+	a.dirty = true
+}
+
+func (a *App) askLogin() {
+	if a.Sess == nil {
+		a.askServer()
+		return
+	}
+	a.prompt = &prompt{label: "Username or email: ", fn: func(v string) {
+		login := strings.TrimSpace(v)
+		a.prompt = &prompt{label: "Password: ", secret: true, fn: func(pw string) {
+			a.prompt = nil
+			a.setFlash("Signing in...", 30)
+			cl := a.Cl
+			go func() {
+				err := cl.Login(login, pw)
+				var me *api.User
+				if err == nil {
+					me, err = cl.Me()
+				}
+				a.post(func() {
+					if err != nil {
+						a.setFlash("Login failed: "+err.Error(), 8)
+						a.askLogin()
+						return
+					}
+					a.sessMu.Lock()
+					a.Sess.Login, a.Sess.Password, a.Sess.Token = login, pw, cl.Token()
+					a.sessMu.Unlock()
+					store.Reopen()
+					a.loggedOut.Store(false)
+					a.saveSess()
+					a.Me = *me
+					a.loadAll()
+				})
+			}()
+		}}
+		a.dirty = true
+	}}
+	a.dirty = true
+}
+
+func (a *App) loadAll() {
+	a.prompt = nil
+	a.setFlash("Loading...", 30)
+	cl := a.Cl
+	go func() {
+		teams, err := cl.Teams()
+		if err == nil && len(teams) == 0 {
+			err = api.ErrNoTeams
+		}
+		a.post(func() {
+			if err != nil {
+				a.setFlash("Could not load teams: "+err.Error(), 10)
+				return
+			}
+			a.Teams = teams
+			a.Team = teams[0]
+			for _, t := range teams {
+				if a.Sess != nil && t.ID == a.Sess.Team {
+					a.Team = t
+				}
+			}
+			a.loadChannels(true)
+			a.loadOther()
+			a.startSocket()
+		})
+	}()
+}
+
+func (a *App) loadChannels(first bool) {
+	cl, team, me, gen := a.Cl, a.Team.ID, a.Me.ID, a.teamGen
+	go func() {
+		chs, err := cl.Channels(team)
+		var mem []api.Member
+		var cats *api.Categories
+		if err == nil {
+			mem, err = cl.Members(team)
+		}
+		if err == nil {
+			cats, _ = cl.Categories(me, team)
+		}
+		a.post(func() {
+			if gen != a.teamGen || team != a.Team.ID {
+				return
+			}
+			if err != nil {
+				a.setFlash("Could not load channels: "+err.Error(), 10)
+				return
+			}
+			a.cats = nil
+			if cats != nil {
+				a.cats = cats.Ordered()
+			}
+			a.applyChannels(chs, mem, first)
+		})
+	}()
+}
+
+func (a *App) applyChannels(chs []api.Channel, mem []api.Member, first bool) {
+	mm := map[string]api.Member{}
+	for _, m := range mem {
+		mm[m.ChannelID] = m
+	}
+	old := a.byID
+	a.byID = map[string]*Chan{}
+	a.Chans = nil
+	var need []string
+	for _, c := range chs {
+		ch := old[c.ID]
+		if ch == nil {
+			ch = &Chan{}
+		}
+		ch.Channel = c
+		m := mm[c.ID]
+		ch.Muted = m.NotifyProps["mark_unread"] == "mention"
+		if ch != a.Cur || first {
+			ch.Unread = max(0, c.TotalMsgCount-m.MsgCount)
+			ch.Mentions = m.MentionCount
+		}
+		if c.Type == "D" {
+			parts := strings.Split(c.Name, "__")
+			other := parts[0]
+			if other == a.Me.ID && len(parts) > 1 {
+				other = parts[1]
+			}
+			ch.Display = other
+			need = append(need, other)
+		} else {
+			ch.Display = cells.Line(c.DisplayName)
+			if ch.Display == "" {
+				ch.Display = cells.Line(c.Name)
+			}
+		}
+		a.byID[c.ID] = ch
+		a.Chans = append(a.Chans, ch)
+	}
+	a.fetchNames(need, func() {
+		for _, ch := range a.Chans {
+			if ch.Type == "D" {
+				if n, ok := a.Names[ch.Display]; ok {
+					ch.Display = n
+				}
+			}
+		}
+		a.sortSide()
+		if a.Cur == nil || a.byID[a.Cur.ID] == nil {
+			a.openFirst()
+		} else {
+			a.Cur = a.byID[a.Cur.ID]
+		}
+		a.ready = true
+		a.setFlash("", 0)
+		a.dirty = true
+		fs := a.after
+		a.after = nil
+		for _, f := range fs {
+			f()
+		}
+	})
+}
+
+func (a *App) fetchNames(ids []string, then func()) {
+	var missing []string
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			if _, ok := a.Names[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+	}
+	if len(missing) == 0 {
+		then()
+		return
+	}
+	cl := a.Cl
+	go func() {
+		us, _ := cl.Users(missing)
+		a.post(func() {
+			for _, u := range us {
+				a.Names[u.ID] = cells.Line(u.Username)
+			}
+			then()
+		})
+	}()
+}
+
+func (a *App) name(id string) string {
+	if n, ok := a.Names[id]; ok {
+		return n
+	}
+	return "someone"
+}
+
+func (a *App) sortSide() {
+	sort.SliceStable(a.Chans, func(i, j int) bool {
+		gi, gj := group(a.Chans[i]), group(a.Chans[j])
+		if gi != gj {
+			return gi < gj
+		}
+		if gi == 1 {
+			return a.Chans[i].LastPostAt > a.Chans[j].LastPostAt
+		}
+		return strings.ToLower(a.Chans[i].Display) < strings.ToLower(a.Chans[j].Display)
+	})
+	a.side = a.side[:0]
+	if len(a.cats) > 0 {
+		a.sideFromCategories()
+		return
+	}
+	last := -1
+	for _, ch := range a.Chans {
+		g := group(ch)
+		if g != last {
+			a.side = append(a.side, sideRow{text: []string{"Channels", "Direct messages"}[g], head: true})
+			last = g
+		}
+		a.side = append(a.side, sideRow{ch: ch})
+	}
+}
+
+func group(c *Chan) int {
+	if c.Type == "D" || c.Type == "G" {
+		return 1
+	}
+	return 0
+}
+
+func (a *App) openFirst() {
+	var pick *Chan
+	if id := a.set.Last[a.Team.ID]; id != "" {
+		pick = a.byID[id]
+	}
+	if pick == nil {
+		pick = a.firstUnread()
+	}
+	if pick == nil {
+		for _, ch := range a.Chans {
+			if ch.Name == "town-square" {
+				pick = ch
+			}
+		}
+	}
+	if pick == nil && len(a.Chans) > 0 {
+		pick = a.Chans[0]
+	}
+	if pick != nil {
+		a.open(pick)
+	}
+}
+
+func (a *App) composerKey() string {
+	if a.Cur == nil {
+		return ""
+	}
+	if a.thr != nil {
+		return a.Cur.ID + "#" + a.thr.root
+	}
+	return a.Cur.ID
+}
+
+func (a *App) composerEmpty() bool {
+	reply := a.replyID
+	if a.thr != nil && reply == a.thr.root {
+		reply = ""
+	}
+	return len(a.input) == 0 && reply == "" && a.editID == "" && len(a.staged) == 0
+}
+
+func (a *App) stash() {
+	if a.Cur == nil || a.prompt != nil {
+		return
+	}
+	k := a.composerKey()
+	if a.composerEmpty() {
+		delete(a.drafts, k)
+		return
+	}
+	a.drafts[k] = draft{text: a.input, pos: a.pos, edit: a.editID, reply: a.replyID, files: a.staged, key: k}
+}
+
+func (a *App) takeDraft() {
+	a.editID, a.replyID = "", ""
+	a.input, a.pos = nil, 0
+	a.staged = nil
+	if a.thr != nil {
+		a.replyID = a.thr.root
+	}
+	k := a.composerKey()
+	if d, ok := a.drafts[k]; ok {
+		a.input, a.pos, a.editID, a.staged = d.text, d.pos, d.edit, d.files
+		if d.reply != "" {
+			a.replyID = d.reply
+		}
+		delete(a.drafts, k)
+	}
+}
+
+func (a *App) open(ch *Chan) {
+	if a.thr != nil {
+		a.closeThread()
+	}
+	a.navGen++
+	a.confirm = nil
+	same := a.Cur == ch
+	if a.Cur != nil && !same {
+		a.stash()
+		a.Cur.MarkAt = 0
+		a.Cur.Hold = false
+		if a.Cur.Window {
+			a.Cur.Window, a.Cur.Loaded, a.Cur.Posts = false, false, nil
+		}
+		a.prev = a.Cur
+	}
+	a.pick = nil
+	if !a.keepBack {
+		a.backPick = nil
+	}
+	if !a.keepFrom {
+		a.navFrom = nil
+	}
+	a.Cur = ch
+	a.scroll = 0
+	a.remember(ch)
+	a.over, a.selPost, a.sel.on = nil, nil, false
+	if !same {
+		a.takeDraft()
+	}
+	if !ch.Loaded {
+		a.loadPosts(ch)
+	} else {
+		if ch.Unread > 0 {
+			a.setMark(ch, ch.Posts)
+		}
+		a.markRead(ch)
+	}
+	a.dirty = true
+}
+
+func (a *App) loadPosts(ch *Chan) {
+	if ch.Loading {
+		return
+	}
+	ch.Loading = true
+	cl := a.Cl
+	size := int(min(200, max(60, ch.Unread+5)))
+	go func() {
+		l, err := cl.PostsLimit(ch.ID, "", size)
+		a.post(func() {
+			ch.Loading = false
+			if err != nil {
+				a.setFlash("Could not load messages: "+err.Error(), 8)
+				return
+			}
+			ps := l.Ordered()
+			var ids []string
+			for _, p := range ps {
+				ids = append(ids, p.UserID)
+			}
+			a.fetchNames(ids, func() {
+				ch.Posts = ps
+				ch.Loaded = true
+				ch.All = len(ps) < size
+				if ch.Unread > 0 {
+					a.setMark(ch, ps)
+				}
+				ch.Ver++
+				a.ackIfVisible()
+				a.dirty = true
+			})
+		})
+	}()
+}
+
+func (a *App) setMark(ch *Chan, ps []*api.Post) {
+	n := int(ch.Unread)
+	idx := len(ps) - n
+	if idx < 0 {
+		idx = 0
+	}
+	if idx < len(ps) {
+		ch.MarkAt = ps[idx].CreateAt - 1
+	}
+}
+
+func (a *App) canAck(ch *Chan) bool {
+	return ch == a.Cur && a.thr == nil && a.scroll == 0 && a.over == nil && a.pick == nil && ch.Loaded && !ch.Window && !ch.Hold && !ch.Loading
+}
+
+func (a *App) ackIfVisible() {
+	if ch := a.Cur; ch != nil && (ch.Unread > 0 || ch.Mentions > 0) && a.canAck(ch) {
+		a.markRead(ch)
+	}
+}
+
+func (a *App) markRead(ch *Chan) {
+	if ch.Hold {
+		return
+	}
+	if ch.Loaded && !ch.All && len(ch.Posts) > 0 && int(ch.Unread) > len(ch.Posts) {
+		a.loadOlder(ch)
+		return
+	}
+	ch.Unread, ch.Mentions = 0, 0
+	a.viewAt = time.Now()
+	cl := a.Cl
+	go func() { _ = cl.View(ch.ID) }()
+}
+
+func (a *App) loadOlder(ch *Chan) {
+	if ch.Loading || ch.All || len(ch.Posts) == 0 {
+		return
+	}
+	ch.Loading = true
+	cl := a.Cl
+	before := ch.Posts[0].ID
+	go func() {
+		l, err := cl.Posts(ch.ID, before, 60)
+		a.post(func() {
+			ch.Loading = false
+			if err != nil {
+				a.setFlash("Could not load older messages: "+err.Error(), 8)
+				return
+			}
+			ps := l.Ordered()
+			var ids []string
+			for _, p := range ps {
+				ids = append(ids, p.UserID)
+			}
+			a.fetchNames(ids, func() {
+				ch.Posts = append(ps, ch.Posts...)
+				ch.All = len(ps) < 60
+				if ch.Unread > 0 && ch.MarkAt != 0 && a.Cur == ch {
+					a.setMark(ch, ch.Posts)
+				}
+				ch.Ver++
+				a.dirty = true
+				if a.Cur == ch {
+					a.ackIfVisible()
+				}
+			})
+		})
+	}()
+}
+
+func (a *App) sideFromCategories() {
+	placed := map[string]bool{}
+	for _, c := range a.cats {
+		var rows []sideRow
+		for _, id := range c.ChannelIDs {
+			if ch := a.byID[id]; ch != nil && !placed[id] {
+				placed[id] = true
+				rows = append(rows, sideRow{ch: ch})
+			}
+		}
+		if c.Sorting == "alpha" || c.Type == "channels" {
+			sort.SliceStable(rows, func(i, j int) bool {
+				return strings.ToLower(rows[i].ch.Display) < strings.ToLower(rows[j].ch.Display)
+			})
+		} else if c.Sorting == "recent" || c.Type == "direct_messages" {
+			sort.SliceStable(rows, func(i, j int) bool { return rows[i].ch.LastPostAt > rows[j].ch.LastPostAt })
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		name := cells.Line(c.DisplayName)
+		if c.Type == "favorites" && name == "" {
+			name = "Favorites"
+		}
+		a.side = append(a.side, sideRow{text: name, head: true})
+		a.side = append(a.side, rows...)
+	}
+	var rest []*Chan
+	for _, ch := range a.Chans {
+		if !placed[ch.ID] {
+			rest = append(rest, ch)
+		}
+	}
+	if len(rest) > 0 {
+		a.side = append(a.side, sideRow{text: "Other", head: true})
+		for _, ch := range rest {
+			a.side = append(a.side, sideRow{ch: ch})
+		}
+	}
+}
+
+func (a *App) favorite(ch *Chan) bool {
+	for _, c := range a.cats {
+		if c.Type == "favorites" {
+			for _, id := range c.ChannelIDs {
+				if id == ch.ID {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (a *App) firstUnread() *Chan {
+	for _, r := range a.side {
+		if r.ch != nil && r.ch.Unread > 0 && !r.ch.Muted {
+			return r.ch
+		}
+	}
+	return nil
+}
+
+func (a *App) remember(ch *Chan) {
+	if a.Team.ID == "" || a.set.Last[a.Team.ID] == ch.ID {
+		return
+	}
+	if a.set.Last == nil {
+		a.set.Last = map[string]string{}
+	}
+	a.set.Last[a.Team.ID] = ch.ID
+	_ = store.SaveSettings(a.set)
+}
