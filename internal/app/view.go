@@ -44,6 +44,10 @@ func (a *App) inputLayout() ([]string, []int) {
 			starts = append(starts, off)
 			off += len([]rune(head))
 			if rest == "" {
+				if a.pos == off && cells.Width(head) >= w {
+					out = append(out, "")
+					starts = append(starts, off)
+				}
 				break
 			}
 			para = rest
@@ -60,36 +64,18 @@ func (a *App) inputHeight() int {
 	return min(5, max(1, len(a.inputLines())), max(1, a.H-4))
 }
 
-func (a *App) cursorPos(lines []string) (int, int) {
-	text := a.input
-	if a.prompt != nil && a.prompt.secret {
-		text = []rune(strings.Repeat("*", len(a.input)))
-	}
-	before := string(text[:min(a.pos, len(text))])
-	w := max(1, a.W-2)
-	row, col := 0, 0
-	for _, para := range strings.Split(before, "\n")[:len(strings.Split(before, "\n"))-1] {
-		for {
-			_, rest := cells.Split(para, w)
-			row++
-			if rest == "" {
-				break
-			}
-			para = rest
+func (a *App) cursorPos() (int, int) {
+	lines, starts := a.inputLayout()
+	pos := min(max(a.pos, 0), len(a.input))
+	row := 0
+	for i, st := range starts {
+		if st <= pos {
+			row = i
 		}
 	}
-	last := strings.Split(before, "\n")
-	cur := last[len(last)-1]
-	for {
-		head, rest := cells.Split(cur, w)
-		if rest == "" {
-			col = cells.Width(head)
-			break
-		}
-		row++
-		cur = rest
-	}
-	return row, col
+	rs := []rune(lines[row])
+	n := min(len(rs), max(0, pos-starts[row]))
+	return row, cells.Width(string(rs[:n]))
 }
 
 func (a *App) build(ch *Chan, w int) []mline {
@@ -355,7 +341,7 @@ func (a *App) View() ([]string, int, int, bool) {
 	}
 	lines, starts := a.inputLayout()
 	lo, hi, hasSel := a.selBounds()
-	crow, ccol := a.cursorPos(lines)
+	crow, ccol := a.cursorPos()
 	first := max(0, crow-ih+1)
 	for i := 0; i < ih; i++ {
 		idx := first + i

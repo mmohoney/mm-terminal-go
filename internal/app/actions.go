@@ -71,22 +71,22 @@ func (a *App) selText() string {
 }
 
 func (a *App) copySelection() bool {
-	if s := a.inputSelText(); s != "" {
-		if sysx.CopyText(s) {
-			a.setFlash(fmt.Sprintf("Copied %d characters", len([]rune(s))), 3)
-		}
-		return true
+	s := a.inputSelText()
+	fromInput := s != ""
+	if !fromInput {
+		s = a.selText()
 	}
-	s := a.selText()
 	if s == "" {
 		return false
 	}
-	if sysx.CopyText(s) {
+	if a.copyText(s) {
 		a.setFlash(fmt.Sprintf("Copied %d characters", len([]rune(s))), 3)
 	} else {
 		a.setFlash("Could not reach the clipboard", 4)
 	}
-	a.sel.on = false
+	if !fromInput {
+		a.sel.on = false
+	}
 	return true
 }
 
@@ -135,6 +135,9 @@ func (a *App) mouse(ev term.Event) {
 	switch {
 	case ev.Button == 1 && !ev.Move:
 		if ev.X < a.sideWidth() {
+			if a.prompt != nil {
+				return
+			}
 			i := a.sideTop + ev.Y - 1
 			if i >= 0 && i < len(a.side) && a.side[i].ch != nil {
 				a.over, a.pick = nil, nil
@@ -145,12 +148,14 @@ func (a *App) mouse(ev term.Event) {
 		if double && inPane && idx >= 0 && idx < len(a.msgs) {
 			lo, hi := wordCells(a.msgs[idx].plain, col)
 			if hi > lo {
+				a.isel.on = false
 				a.sel.on, a.sel.drag = true, false
 				a.sel.ar, a.sel.ac, a.sel.fr, a.sel.fc = idx, lo, idx, hi
 				return
 			}
 		}
 		if inPane && idx >= 0 && idx < len(a.msgs) {
+			a.isel.on = false
 			a.sel.on, a.sel.drag = true, true
 			a.sel.ar, a.sel.ac, a.sel.fr, a.sel.fc = idx, col, idx, col
 		}
@@ -301,7 +306,7 @@ func (a *App) selKey(ev term.Event) bool {
 			a.selPost = nil
 		}}
 	case ev.Rune == 'c':
-		if sysx.CopyText(p.Body()) {
+		if a.copyText(p.Body()) {
 			a.setFlash("Message copied", 3)
 		}
 	case ev.Rune == 'p':
@@ -609,24 +614,31 @@ func (a *App) externalEdit() {
 		return
 	}
 	name := f.Name()
+	a.track(name)
 	orig := string(a.input)
 	_, werr := f.WriteString(orig)
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
 	if werr != nil {
-		os.Remove(name)
+		if os.Remove(name) == nil {
+			a.untrack(name)
+		}
 		a.setFlash("Could not prepare the editor file", 5)
 		return
 	}
 	a.editorBusy = true
 	editor, run := a.set.Editor, a.runEditor
 	ch, me := a.Cur, a.Me.ID
-	d0 := draft{edit: a.editID, reply: a.replyID, files: a.staged, key: a.composerKey()}
+	d0 := draft{edit: a.editID, reply: a.replyID, key: a.composerKey()}
 	go func() {
 		err := run(editor, name)
 		b, rerr := os.ReadFile(name)
 		derr := os.Remove(name)
+		if derr == nil || os.IsNotExist(derr) {
+			a.untrack(name)
+			derr = nil
+		}
 		a.post(func() {
 			a.editorBusy = false
 			a.dirty = true
@@ -648,8 +660,7 @@ func (a *App) externalEdit() {
 				a.pos = len(a.input)
 				return
 			}
-			d := d0
-			d.text, d.pos = text, len(text)
+			d := draft{text: text, pos: len(text), edit: d0.edit, reply: d0.reply, key: d0.key}
 			a.restore(ch, d, false, "editor result")
 			a.setFlash("You changed the message while the editor was open, so its text was kept apart. See the draft marker in the sidebar or /recover.", 10)
 		})
@@ -672,10 +683,25 @@ func (a *App) setOption(arg string) {
 		a.sessMu.Lock()
 		if a.Sess != nil {
 			a.Sess.Volatile = !on
+			if !on {
+				a.Sess.Password = ""
+			}
 		}
 		a.sessMu.Unlock()
-		a.saveSess()
-		a.setFlash(map[bool]string{true: "The password is saved (encrypted) so the client can sign in again", false: "The password is no longer saved. You will be asked again after the session expires"}[on], 8)
+		err := a.saveSess()
+		s, _ := a.sessCopy()
+		switch {
+		case err == nil && !on:
+			a.setFlash("The password is no longer saved or kept. You will be asked for it again after the session expires", 8)
+		case err == nil && s.Password == "":
+			a.setFlash("The password will be saved (encrypted) the next time you sign in", 8)
+		case err == nil:
+			a.setFlash("The password is saved (encrypted) so the client can sign in again", 8)
+		case !on && store.Discard() == nil:
+			a.setFlash("Could not update the saved login, so it was removed instead. You will sign in again next time", 10)
+		default:
+			a.setFlash("Could not update the saved login ("+cells.Line(err.Error())+"). A saved password may still be on disk: delete the session file in your app data folder", 12)
+		}
 		return
 	case "editor":
 		a.set.Editor = strings.TrimSpace(strings.TrimPrefix(arg, "editor"))
@@ -802,6 +828,7 @@ func buildHelp() []string {
 		ent("/typing [off]", "send typing notices (on by default); /typing off stops"),
 		ent("/theme [name]", "dark, light, mono or green"),
 		ent("/set option value", "editor program, side 18-60, password on|off (save or forget the password)"),
+		ent("/login", "sign in again (asks for your password)"),
 		ent("/logout", "forget the saved login and quit"),
 		ent("/quit", "leave"),
 	}

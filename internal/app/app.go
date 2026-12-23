@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -61,6 +62,7 @@ type prompt struct {
 	label  string
 	secret bool
 	fn     func(string)
+	esc    func()
 }
 
 type App struct {
@@ -118,42 +120,50 @@ type App struct {
 		text string
 		fn   func()
 	}
-	other      map[string]*api.TeamUnread
-	set        store.Settings
-	editorBusy bool
-	otherAt    time.Time
-	cats       []api.Category
-	drafts     map[string]draft
-	after      []func()
-	offline    bool
-	badge      int
-	pick       *picker
-	backPick   *picker
-	prev       *Chan
-	navFrom    *Chan
-	keepBack   bool
-	keepFrom   bool
-	thr        *thread
-	typing     map[string]map[string]time.Time
-	typedAt    time.Time
-	staged     []staged
-	flags      map[string]bool
-	upCancel   func()
-	uploading  bool
-	comp       *comp
-	histDraft  string
-	failed     []failedSend
-	navGen     int
-	teamGen    int
-	seen       map[string]bool
-	flagBusy   map[string]bool
-	loggedOut  atomic.Bool
-	sessMu     sync.Mutex
-	runEditor  func(string, string) error
-	focused    func() bool
-	focusSeen  bool
-	isel       inputSel
-	lastClick  struct {
+	other       map[string]*api.TeamUnread
+	set         store.Settings
+	editorBusy  bool
+	otherAt     time.Time
+	cats        []api.Category
+	drafts      map[string]draft
+	after       []func()
+	offline     bool
+	badge       int
+	pick        *picker
+	backPick    *picker
+	prev        *Chan
+	navFrom     *Chan
+	keepBack    bool
+	keepFrom    bool
+	thr         *thread
+	typing      map[string]map[string]time.Time
+	typedAt     time.Time
+	staged      []staged
+	flags       map[string]bool
+	upCancel    func()
+	uploading   bool
+	comp        *comp
+	histDraft   string
+	failed      []failedSend
+	navGen      int
+	teamGen     int
+	seen        map[string]bool
+	flagBusy    map[string]bool
+	loggedOut   atomic.Bool
+	sessMu      sync.Mutex
+	saveMu      sync.Mutex
+	loginGen    int
+	loginBusy   int
+	quitIdle    bool
+	reauthAsked bool
+	tmpMu       sync.Mutex
+	tmp         map[string]bool
+	runEditor   func(string, string) error
+	copyText    func(string) bool
+	focused     func() bool
+	focusSeen   bool
+	isel        inputSel
+	lastClick   struct {
 		at   time.Time
 		x, y int
 	}
@@ -163,7 +173,7 @@ type App struct {
 }
 
 func New(con Console) *App {
-	a := &App{focused: sysx.Focused, runEditor: sysx.RunEditor, seen: map[string]bool{}, drafts: map[string]draft{}, con: con, Names: map[string]string{}, byID: map[string]*Chan{}, Tasks: make(chan func(), 256), theme: themes[0], histIx: -1, dirty: true, set: store.DefaultSettings()}
+	a := &App{focused: sysx.Focused, runEditor: sysx.RunEditor, copyText: sysx.CopyText, seen: map[string]bool{}, drafts: map[string]draft{}, con: con, Names: map[string]string{}, byID: map[string]*Chan{}, Tasks: make(chan func(), 256), theme: themes[0], histIx: -1, dirty: true, set: store.DefaultSettings()}
 	a.W, a.H = con.Size()
 	return a
 }
@@ -177,6 +187,7 @@ func (a *App) setFlash(s string, secs int) {
 }
 
 func (a *App) Run(events <-chan term.Event) {
+	defer a.cleanTemps()
 	a.Sess = store.Load()
 	a.set = store.LoadSettings()
 	a.theme = themeByName(a.set.Theme)
@@ -259,19 +270,90 @@ func (a *App) sessCopy() (store.Session, bool) {
 	return *a.Sess, true
 }
 
-func (a *App) saveSess() {
+func (a *App) saveSess() error {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
 	if a.loggedOut.Load() {
+		return nil
+	}
+	s, ok := a.sessCopy()
+	if !ok {
+		return nil
+	}
+	return store.Save(&s)
+}
+
+func (a *App) tryPost(f func()) {
+	select {
+	case a.Tasks <- f:
+	default:
+	}
+}
+
+func (a *App) quit() {
+	a.Quit = true
+	a.cleanTemps()
+}
+
+func (a *App) quitWhenIdle() {
+	if a.loginBusy == 0 {
+		a.quit()
 		return
 	}
-	if s, ok := a.sessCopy(); ok {
-		_ = store.Save(&s)
+	a.quitIdle = true
+	a.setFlash("Waiting for a sign-in that was still in progress so it can be ended...", 30)
+}
+
+func (a *App) settle() {
+	if a.quitIdle && a.loginBusy == 0 {
+		a.quit()
 	}
+}
+
+func (a *App) track(name string) {
+	a.tmpMu.Lock()
+	if a.tmp == nil {
+		a.tmp = map[string]bool{}
+	}
+	a.tmp[name] = true
+	a.tmpMu.Unlock()
+}
+
+func (a *App) untrack(name string) {
+	a.tmpMu.Lock()
+	delete(a.tmp, name)
+	a.tmpMu.Unlock()
+}
+
+func (a *App) cleanTemps() {
+	a.tmpMu.Lock()
+	defer a.tmpMu.Unlock()
+	for name := range a.tmp {
+		if err := os.Remove(name); err == nil || os.IsNotExist(err) {
+			delete(a.tmp, name)
+		}
+	}
+}
+
+func (a *App) Leftover() []string {
+	a.tmpMu.Lock()
+	defer a.tmpMu.Unlock()
+	var out []string
+	for name := range a.tmp {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (a *App) armRenew(cl *api.Client) {
 	cl.Relogin = func() error {
 		s, ok := a.sessCopy()
-		if a.loggedOut.Load() || !ok || s.Password == "" {
+		if a.loggedOut.Load() || !ok {
+			return api.ErrNoLogin
+		}
+		if s.Password == "" {
+			a.tryPost(func() { a.askPassword(false) })
 			return api.ErrNoLogin
 		}
 		if err := cl.Login(s.Login, s.Password); err != nil {
@@ -323,30 +405,116 @@ func (a *App) askLogin() {
 			a.prompt = nil
 			a.setFlash("Signing in...", 30)
 			cl := a.Cl
-			go func() {
-				err := cl.Login(login, pw)
-				var me *api.User
-				if err == nil {
-					me, err = cl.Me()
+			a.signIn(cl, login, pw, func(me *api.User, err error) {
+				if err != nil {
+					a.setFlash("Login failed: "+err.Error(), 8)
+					a.askLogin()
+					return
 				}
-				a.post(func() {
-					if err != nil {
-						a.setFlash("Login failed: "+err.Error(), 8)
-						a.askLogin()
-						return
-					}
-					a.sessMu.Lock()
-					a.Sess.Login, a.Sess.Password, a.Sess.Token = login, pw, cl.Token()
-					a.sessMu.Unlock()
-					store.Reopen()
-					a.loggedOut.Store(false)
-					a.saveSess()
-					a.Me = *me
-					a.loadAll()
-				})
-			}()
+				a.sessMu.Lock()
+				a.Sess.Login, a.Sess.Token = login, cl.Token()
+				a.Sess.Password = ""
+				if !a.Sess.Volatile {
+					a.Sess.Password = pw
+				}
+				a.sessMu.Unlock()
+				store.Reopen()
+				a.loggedOut.Store(false)
+				a.saveSess()
+				a.Me = *me
+				a.loadAll()
+			})
 		}}
 		a.dirty = true
+	}}
+	a.dirty = true
+}
+
+func (a *App) signIn(cl *api.Client, login, pw string, done func(*api.User, error)) {
+	gen := a.loginGen
+	a.loginBusy++
+	go func() {
+		err := cl.Login(login, pw)
+		tok := ""
+		var me *api.User
+		if err == nil {
+			tok = cl.Token()
+			me, err = cl.Me()
+		}
+		a.post(func() {
+			a.loginBusy--
+			if a.loginGen != gen {
+				a.revokeLate(cl, tok)
+				return
+			}
+			done(me, err)
+		})
+	}()
+}
+
+func (a *App) revokeLate(cl *api.Client, tok string) {
+	if tok == "" {
+		a.settle()
+		return
+	}
+	if cl.Token() == tok {
+		cl.SetToken("")
+	}
+	rc := &api.Client{Base: cl.Base, HTTP: cl.HTTP}
+	rc.SetToken(tok)
+	a.loginBusy++
+	go func() {
+		err := rc.Logout()
+		a.post(func() {
+			a.loginBusy--
+			if err != nil {
+				a.quitIdle = false
+				a.exitOnKey = true
+				a.setFlash("A sign-in that was still in progress could not be ended ("+cells.Line(err.Error())+"). Revoke it under Security in your account settings. Press any key to exit.", 3600)
+			}
+			a.settle()
+		})
+	}()
+}
+
+func (a *App) askPassword(force bool) {
+	if a.loggedOut.Load() || a.prompt != nil || a.Cl == nil || a.Me.ID == "" || (a.reauthAsked && !force) {
+		return
+	}
+	s, ok := a.sessCopy()
+	if !ok || s.Login == "" {
+		return
+	}
+	a.reauthAsked = true
+	a.stash()
+	a.input, a.pos, a.editID, a.replyID, a.staged = nil, 0, "", "", nil
+	cl := a.Cl
+	a.prompt = &prompt{label: "Password for " + cells.Line(s.Login) + ": ", secret: true, esc: func() {
+		a.prompt = nil
+		a.takeDraft()
+		a.setFlash("Not signed in again. Use /login when you are ready.", 8)
+	}, fn: func(pw string) {
+		a.prompt = nil
+		a.takeDraft()
+		a.setFlash("Signing in...", 30)
+		a.signIn(cl, s.Login, pw, func(me *api.User, err error) {
+			if err != nil {
+				a.setFlash("Sign-in failed: "+cells.Line(err.Error()), 8)
+				a.askPassword(true)
+				return
+			}
+			a.sessMu.Lock()
+			if a.Sess != nil {
+				a.Sess.Token = cl.Token()
+				if !a.Sess.Volatile {
+					a.Sess.Password = pw
+				}
+			}
+			a.sessMu.Unlock()
+			a.reauthAsked = false
+			a.saveSess()
+			a.setFlash("Signed in again", 4)
+		})
 	}}
 	a.dirty = true
 }
@@ -714,7 +882,7 @@ func (a *App) ackIfVisible() {
 }
 
 func (a *App) markRead(ch *Chan) {
-	if ch.Hold {
+	if !a.canAck(ch) {
 		return
 	}
 	if ch.Loaded && !ch.All && len(ch.Posts) > 0 && int(ch.Unread) > len(ch.Posts) {

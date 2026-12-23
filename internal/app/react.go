@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ type staged struct {
 	name string
 	size int64
 	mod  time.Time
+	sum  [sha256.Size]byte
 }
 
 const maxAttach = 100 << 20
@@ -31,23 +33,23 @@ const maxAttach = 100 << 20
 var errChanged = errors.New("an attached file changed after it was attached; /detach it and /attach it again")
 
 func readStaged(f staged) ([]byte, error) {
-	st, err := os.Stat(f.path)
+	h, err := os.Open(f.path)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	st, err := h.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() || st.Size() != f.size || !st.ModTime().Equal(f.mod) {
 		return nil, errChanged
 	}
-	h, err := os.Open(f.path)
-	if err != nil {
-		return nil, err
-	}
-	defer h.Close()
 	b, err := io.ReadAll(io.LimitReader(h, f.size+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(b)) != f.size {
+	if int64(len(b)) != f.size || sha256.Sum256(b) != f.sum {
 		return nil, errChanged
 	}
 	return b, nil
@@ -323,7 +325,7 @@ func (a *App) saveFiles(p *api.Post) {
 }
 
 func (a *App) permalink(p *api.Post) {
-	if sysx.CopyText(a.Cl.Base + "/" + a.Team.Name + "/pl/" + p.ID) {
+	if a.copyText(a.Cl.Base + "/" + a.Team.Name + "/pl/" + p.ID) {
 		a.setFlash("Link to the message copied", 3)
 	} else {
 		a.setFlash("Could not reach the clipboard", 4)
@@ -394,7 +396,13 @@ func (a *App) attach(arg string) {
 		a.setFlash("Usage: /attach path-to-file", 5)
 		return
 	}
-	st, err := os.Stat(arg)
+	h, err := os.Open(arg)
+	if err != nil {
+		a.setFlash("Cannot read that file", 5)
+		return
+	}
+	defer h.Close()
+	st, err := h.Stat()
 	if err != nil || !st.Mode().IsRegular() {
 		a.setFlash("Cannot read that file", 5)
 		return
@@ -403,7 +411,15 @@ func (a *App) attach(arg string) {
 		a.setFlash("That file is too large to upload from here", 5)
 		return
 	}
-	a.staged = append(a.staged, staged{path: arg, name: filepath.Base(arg), size: st.Size(), mod: st.ModTime()})
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.LimitReader(h, st.Size()+1))
+	if err != nil || n != st.Size() {
+		a.setFlash("Cannot read that file, or it changed while it was being read", 5)
+		return
+	}
+	f := staged{path: arg, name: filepath.Base(arg), size: st.Size(), mod: st.ModTime()}
+	copy(f.sum[:], hash.Sum(nil))
+	a.staged = append(a.staged, f)
 	a.setFlash(fmt.Sprintf("Attached %s (%s). /detach removes it.", filepath.Base(arg), humanSize(st.Size())), 5)
 }
 

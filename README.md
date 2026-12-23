@@ -30,7 +30,7 @@ Build releases from a clean checkout of a tagged commit and publish the SHA-256 
 
 Run `client.exe`. It asks for the server address (https only), then the username and password.
 
-- The session and password are stored encrypted with Windows DPAPI in `%APPDATA%\tc\session.bin`, readable only by your Windows account. The saved password lets the client sign in again when the server session expires. `/set password off` stops saving the password (you sign in again after the session expires). `/logout` deletes the file and asks the server to end the session. If the server does not confirm, the client says so and you should revoke the session in your account security settings.
+- The session and password are stored encrypted with Windows DPAPI in `%APPDATA%\tc\session.bin`, readable only by your Windows account. The saved password lets the client sign in again when the server session expires. `/set password off` stops saving the password and forgets the copy held in memory, so you are asked for it again when the session expires (or run `/login` yourself). If the saved file cannot be updated the client says so and removes it instead of claiming success. `/logout` deletes the file and asks the server to end the session. If the server does not confirm, the client says so and you should revoke the session in your account security settings.
 - Settings (theme, editor, sidebar width, last channel per team, typing notices) are plain JSON in `%APPDATA%\tc\settings.json`.
 - Set `TC_APPDATA` to use another folder.
 
@@ -40,7 +40,7 @@ Press F1 inside the app for the full list. Highlights: Ctrl+G go to a channel, A
 
 - Unsent text is kept per conversation (marked `*` in the sidebar) for the current run only. A message that could not be sent is kept apart from what you are typing: use `/recover`, `/retry` or `/discard`.
 - Typing notices are sent while you type, at most every four seconds. `/typing off` stops them.
-- Ctrl+E opens your message in an external editor (`/set editor program`, default notepad). The text is written to a temporary file in your temp folder and removed afterwards. It is never used on the sign-in prompts, and if you change the message while the editor is open the editor text is kept apart instead of replacing it.
+- Ctrl+E opens your message in an external editor (`/set editor program`, default notepad). The text is written to a temporary file in your temp folder and removed when the editor closes, and also when you quit or log out. It is never used on the sign-in prompts, and if you change the message while the editor is open the editor text is kept apart instead of replacing it.
 - Saved files go to your Downloads folder (or the folder in `TC_DOWNLOADS`) and never overwrite an existing file. Attachments are limited to 100 MB each.
 - Lists are limited to the first 200 channel members and the first 100 saved messages.
 
@@ -50,7 +50,7 @@ No polling. REST calls happen on your actions and when the client starts or reco
 
 ## Tests
 
-`go test ./...` runs the offline tests and `go vet ./...` should be clean.
+`go test ./...` runs the offline tests and `go vet ./...` should be clean. The tests also scan the tree for credentials and for comments in Go files. You can add your own private patterns, one regular expression per file, in `.git/info/banned-words` (checked in `.go` files) and `.git/info/private-markers` (checked in every text file), or in the `TC_BANNED_WORDS` and `TC_PRIVATE_MARKERS` environment variables. Invalid patterns are reported without printing them.
 
 The live tests change data on a server, so they only run when you opt in with a disposable server:
 

@@ -4,7 +4,6 @@ import (
 	"sort"
 	"strings"
 	"tc/internal/cells"
-	"tc/internal/sysx"
 	"unicode"
 
 	"tc/internal/emoji"
@@ -311,29 +310,14 @@ func runeAtCol(s string, col int) int {
 }
 
 func (a *App) posAt(line, col int) int {
-	w := max(1, a.W-2)
-	text := string(a.input)
-	if a.prompt != nil && a.prompt.secret {
-		text = strings.Repeat("*", len(a.input))
+	lines, starts := a.inputLayout()
+	line = min(max(line, 0), len(lines)-1)
+	rs := []rune(lines[line])
+	n := runeAtCol(lines[line], max(0, col))
+	if line+1 < len(starts) && starts[line+1] == starts[line]+len(rs) && starts[line+1] > starts[line] && n >= len(rs) {
+		n = max(0, len(rs)-1)
 	}
-	off, li := 0, 0
-	for _, para := range strings.Split(text, "\n") {
-		s := para
-		for {
-			head, rest := cells.Split(s, w)
-			if li == line {
-				return min(len(a.input), off+runeAtCol(head, max(0, col)))
-			}
-			off += len([]rune(head))
-			li++
-			if rest == "" {
-				break
-			}
-			s = rest
-		}
-		off++
-	}
-	return len(a.input)
+	return min(len(a.input), starts[line]+n)
 }
 
 func (a *App) clickInput(x, y int, double bool) {
@@ -349,7 +333,7 @@ func (a *App) clickInput(x, y int, double bool) {
 		a.pos = min(len(a.input), runeAtCol(text, x-cells.Width(a.prompt.label)))
 		return
 	}
-	crow, _ := a.cursorPos(a.inputLines())
+	crow, _ := a.cursorPos()
 	first := max(0, crow-ih+1)
 	a.pos = a.posAt(first+row, x-2)
 	if double && len(a.input) > 0 {
@@ -364,8 +348,13 @@ func (a *App) clickInput(x, y int, double bool) {
 }
 
 func (a *App) cutSel() {
-	if s := a.inputSelText(); s != "" {
-		sysx.CopyText(s)
-		a.delSel()
+	s := a.inputSelText()
+	if s == "" {
+		return
 	}
+	if !a.copyText(s) {
+		a.setFlash("Could not reach the clipboard, text kept", 4)
+		return
+	}
+	a.delSel()
 }

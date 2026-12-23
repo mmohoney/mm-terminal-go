@@ -39,7 +39,7 @@ func (a *App) insert(rs []rune) {
 
 func (a *App) interrupt() {
 	if time.Since(a.quitAt) < 3*time.Second {
-		a.Quit = true
+		a.quit()
 		return
 	}
 	a.quitAt = time.Now()
@@ -80,7 +80,9 @@ func (a *App) shortcut(ev term.Event) bool {
 
 func (a *App) key(ev term.Event) {
 	if a.exitOnKey {
-		a.Quit = true
+		if a.loginBusy == 0 {
+			a.quit()
+		}
 		return
 	}
 	if ev.Ctrl && ev.Rune == 'c' {
@@ -121,6 +123,10 @@ func (a *App) key(ev term.Event) {
 	}
 	if ev.Kind == term.KeyEv && !(ev.Ctrl && ev.Rune == 'c') {
 		a.quitAt = time.Time{}
+	}
+	switch ev.VK {
+	case term.VKLeft, term.VKRight, term.VKHome, term.VKEnd, term.VKUp, term.VKDown, term.VKPgUp, term.VKPgDn:
+		a.isel.on = false
 	}
 	switch {
 	case ev.VK == term.VKEnter:
@@ -182,6 +188,8 @@ func (a *App) key(ev term.Event) {
 		a.pos = e
 	case ev.VK == term.VKEsc:
 		switch {
+		case a.prompt != nil && a.prompt.esc != nil:
+			a.prompt.esc()
 		case a.uploading && a.upCancel != nil:
 			a.upCancel()
 		case a.over != nil:
@@ -262,8 +270,8 @@ func (a *App) step(d int) {
 
 func (a *App) scrollBy(n int) {
 	a.scroll = max(0, a.scroll+n)
-	if a.scroll == 0 && a.Cur != nil && a.Cur.Unread > 0 && a.Cur.Loaded && a.over == nil && a.pick == nil {
-		a.markRead(a.Cur)
+	if a.scroll == 0 {
+		a.ackIfVisible()
 	}
 	if ch := a.shown(); ch != nil && a.scroll >= len(a.build(ch, max(1, a.W-a.sideWidth()-1)))-a.H/2 && a.thr == nil {
 		a.loadOlder(a.Cur)
@@ -447,7 +455,9 @@ func (a *App) command(c string) {
 	arg := strings.TrimSpace(strings.TrimPrefix(c, f[0]))
 	switch strings.ToLower(f[0]) {
 	case "/quit", "/exit", "/q":
-		a.Quit = true
+		a.quit()
+	case "/login":
+		a.askPassword(true)
 	case "/logout":
 		a.logout()
 	case "/dm":
@@ -509,8 +519,12 @@ func (a *App) logout() {
 	}
 	cl := a.Cl
 	a.loggedOut.Store(true)
+	a.loginGen++
 	if cl != nil {
 		cl.DisableRenew()
+	}
+	if a.prompt != nil {
+		a.input, a.pos = nil, 0
 	}
 	a.prompt, a.pick, a.over, a.confirm = nil, nil, nil, nil
 	if err := store.Forget(); err != nil {
@@ -522,7 +536,7 @@ func (a *App) logout() {
 		return
 	}
 	if cl == nil {
-		a.Quit = true
+		a.quitWhenIdle()
 		return
 	}
 	a.setFlash("Signing out...", 8)
@@ -534,7 +548,7 @@ func (a *App) logout() {
 				a.exitOnKey = true
 				return
 			}
-			a.Quit = true
+			a.quitWhenIdle()
 		})
 	}()
 }

@@ -17,4 +17,7 @@ func main() {
 	a := app.New(con)
 	a.Run(con.Events)
 	con.Close()
+	for _, name := range a.Leftover() {
+		fmt.Fprintln(os.Stderr, "could not remove the temporary editor file, delete it yourself:", name)
+	}
 }

@@ -81,6 +81,16 @@ func Reopen() {
 	mu.Unlock()
 }
 
+func Discard() error {
+	mu.Lock()
+	defer mu.Unlock()
+	err := os.Remove(path())
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func Forget() error {
 	mu.Lock()
 	defer mu.Unlock()
