@@ -153,7 +153,9 @@ type App struct {
 	sessMu      sync.Mutex
 	saveMu      sync.Mutex
 	loginGen    int
-	loginBusy   int
+	pending     atomic.Int32
+	grace       time.Time
+	graceOver   bool
 	quitIdle    bool
 	reauthAsked bool
 	tmpMu       sync.Mutex
@@ -214,6 +216,7 @@ func (a *App) Run(events <-chan term.Event) {
 			f()
 		case <-wait:
 			now := time.Now()
+			a.graceExpired(now)
 			if !a.flashAt.IsZero() && !now.Before(a.flashAt) {
 				a.flashAt = time.Time{}
 				a.flash = ""
@@ -234,6 +237,9 @@ func (a *App) nextWake() time.Time {
 	w := a.flashAt
 	if t := a.typingWake(); !t.IsZero() && (w.IsZero() || t.Before(w)) {
 		w = t
+	}
+	if !a.grace.IsZero() && (w.IsZero() || a.grace.Before(w)) {
+		w = a.grace
 	}
 	return w
 }
@@ -295,19 +301,55 @@ func (a *App) quit() {
 	a.cleanTemps()
 }
 
+const graceWait = 10 * time.Second
+
+func (a *App) busy() bool { return a.pending.Load() > 0 }
+
+func (a *App) holdForKey(msg string) {
+	a.exitOnKey = true
+	a.quitIdle = false
+	a.setFlash(msg, 3600)
+	if a.busy() && a.grace.IsZero() && !a.graceOver {
+		a.grace = time.Now().Add(graceWait)
+	}
+}
+
 func (a *App) quitWhenIdle() {
-	if a.loginBusy == 0 {
+	if a.exitOnKey {
+		return
+	}
+	if !a.busy() {
 		a.quit()
 		return
 	}
 	a.quitIdle = true
-	a.setFlash("Waiting for a sign-in that was still in progress so it can be ended...", 30)
+	if a.grace.IsZero() && !a.graceOver {
+		a.grace = time.Now().Add(graceWait)
+	}
+	a.setFlash("Waiting for a sign-in or renewal that was still in progress so it can be ended...", 30)
 }
 
 func (a *App) settle() {
-	if a.quitIdle && a.loginBusy == 0 {
-		a.quit()
+	if a.exitOnKey || !a.quitIdle || a.busy() {
+		return
 	}
+	a.quit()
+}
+
+func (a *App) graceExpired(now time.Time) {
+	if a.grace.IsZero() || now.Before(a.grace) {
+		return
+	}
+	a.grace = time.Time{}
+	if !a.busy() {
+		a.settle()
+		return
+	}
+	a.graceOver = true
+	if a.exitOnKey {
+		return
+	}
+	a.holdForKey("Still waiting for the server to answer a sign-in. Press any key to exit now. A session may stay open, so check Security in your account settings.")
 }
 
 func (a *App) track(name string) {
@@ -348,6 +390,13 @@ func (a *App) Leftover() []string {
 
 func (a *App) armRenew(cl *api.Client) {
 	cl.Relogin = func() error {
+		a.pending.Add(1)
+		defer func() {
+			a.pending.Add(-1)
+			if a.loggedOut.Load() {
+				a.tryPost(a.settle)
+			}
+		}()
 		s, ok := a.sessCopy()
 		if a.loggedOut.Load() || !ok {
 			return api.ErrNoLogin
@@ -360,7 +409,7 @@ func (a *App) armRenew(cl *api.Client) {
 			return err
 		}
 		if a.loggedOut.Load() {
-			go func() { _ = cl.Logout() }()
+			a.endRenewed(cl)
 			return api.ErrNoLogin
 		}
 		a.sessMu.Lock()
@@ -371,11 +420,35 @@ func (a *App) armRenew(cl *api.Client) {
 		a.saveSess()
 		if a.loggedOut.Load() {
 			_ = store.Forget()
-			go func() { _ = cl.Logout() }()
+			a.endRenewed(cl)
 			return api.ErrNoLogin
 		}
 		return nil
 	}
+}
+
+func (a *App) endRenewed(cl *api.Client) {
+	err := a.revokeNow(cl, cl.Token())
+	a.post(func() { a.revokeDone(err, "A background sign-in renewal") })
+}
+
+func (a *App) revokeNow(cl *api.Client, tok string) error {
+	if tok == "" {
+		return nil
+	}
+	if cl.Token() == tok {
+		cl.SetToken("")
+	}
+	rc := &api.Client{Base: cl.Base, HTTP: cl.HTTP}
+	rc.SetToken(tok)
+	return rc.Logout()
+}
+
+func (a *App) revokeDone(err error, what string) {
+	if err != nil {
+		a.holdForKey(what + " could not be ended (" + cells.Line(err.Error()) + "). Revoke it under Security in your account settings. Press any key to exit.")
+	}
+	a.settle()
 }
 
 func (a *App) askServer() {
@@ -432,7 +505,7 @@ func (a *App) askLogin() {
 
 func (a *App) signIn(cl *api.Client, login, pw string, done func(*api.User, error)) {
 	gen := a.loginGen
-	a.loginBusy++
+	a.pending.Add(1)
 	go func() {
 		err := cl.Login(login, pw)
 		tok := ""
@@ -442,7 +515,7 @@ func (a *App) signIn(cl *api.Client, login, pw string, done func(*api.User, erro
 			me, err = cl.Me()
 		}
 		a.post(func() {
-			a.loginBusy--
+			a.pending.Add(-1)
 			if a.loginGen != gen {
 				a.revokeLate(cl, tok)
 				return
@@ -457,22 +530,12 @@ func (a *App) revokeLate(cl *api.Client, tok string) {
 		a.settle()
 		return
 	}
-	if cl.Token() == tok {
-		cl.SetToken("")
-	}
-	rc := &api.Client{Base: cl.Base, HTTP: cl.HTTP}
-	rc.SetToken(tok)
-	a.loginBusy++
+	a.pending.Add(1)
 	go func() {
-		err := rc.Logout()
+		err := a.revokeNow(cl, tok)
 		a.post(func() {
-			a.loginBusy--
-			if err != nil {
-				a.quitIdle = false
-				a.exitOnKey = true
-				a.setFlash("A sign-in that was still in progress could not be ended ("+cells.Line(err.Error())+"). Revoke it under Security in your account settings. Press any key to exit.", 3600)
-			}
-			a.settle()
+			a.pending.Add(-1)
+			a.revokeDone(err, "A sign-in that was still in progress")
 		})
 	}()
 }
@@ -488,6 +551,8 @@ func (a *App) askPassword(force bool) {
 	a.reauthAsked = true
 	a.stash()
 	a.input, a.pos, a.editID, a.replyID, a.staged = nil, 0, "", "", nil
+	a.pick, a.over, a.confirm, a.selPost, a.comp = nil, nil, nil, nil, nil
+	a.sel.on, a.isel.on = false, false
 	cl := a.Cl
 	a.prompt = &prompt{label: "Password for " + cells.Line(s.Login) + ": ", secret: true, esc: func() {
 		a.prompt = nil
@@ -514,6 +579,7 @@ func (a *App) askPassword(force bool) {
 			a.reauthAsked = false
 			a.saveSess()
 			a.setFlash("Signed in again", 4)
+			a.ackIfVisible()
 		})
 	}}
 	a.dirty = true
@@ -761,6 +827,9 @@ func (a *App) stash() {
 }
 
 func (a *App) takeDraft() {
+	if a.prompt != nil {
+		return
+	}
 	a.editID, a.replyID = "", ""
 	a.input, a.pos = nil, 0
 	a.staged = nil
@@ -872,7 +941,7 @@ func (a *App) hasFocus() bool {
 }
 
 func (a *App) canAck(ch *Chan) bool {
-	return a.hasFocus() && ch == a.Cur && a.thr == nil && a.scroll == 0 && a.over == nil && a.pick == nil && ch.Loaded && !ch.Window && !ch.Hold && !ch.Loading
+	return a.hasFocus() && a.prompt == nil && ch == a.Cur && a.thr == nil && a.scroll == 0 && a.over == nil && a.pick == nil && ch.Loaded && !ch.Window && !ch.Hold && !ch.Loading
 }
 
 func (a *App) ackIfVisible() {

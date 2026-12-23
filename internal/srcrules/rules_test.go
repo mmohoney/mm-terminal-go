@@ -39,7 +39,7 @@ func walk(root string, fn func(path string, b []byte)) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", "testenv", "srcrules":
+			case ".git", "testenv":
 				return filepath.SkipDir
 			}
 			return nil
@@ -102,12 +102,20 @@ func secretHits(line string) []string {
 	return out
 }
 
+func isRuleFixture(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && strings.HasPrefix(filepath.ToSlash(rel), "internal/srcrules/")
+}
+
 func scanSecrets(root string, markers *regexp.Regexp) []string {
 	var out []string
 	walk(root, func(p string, b []byte) {
+		fixture := isRuleFixture(root, p)
 		for i, line := range strings.Split(string(b), "\n") {
-			for _, name := range secretHits(line) {
-				out = append(out, fmt.Sprintf("%s:%d looks like a %s", filepath.ToSlash(p), i+1, name))
+			if !fixture {
+				for _, name := range secretHits(line) {
+					out = append(out, fmt.Sprintf("%s:%d looks like a %s", filepath.ToSlash(p), i+1, name))
+				}
 			}
 			if markers != nil && markers.MatchString(line) {
 				out = append(out, fmt.Sprintf("%s:%d contains a private marker", filepath.ToSlash(p), i+1))
@@ -233,5 +241,31 @@ func TestInvalidPatternIsReported(t *testing.T) {
 	}
 	if re, ok := compile(""); !ok || re != nil {
 		t.Error("an empty pattern should mean no check")
+	}
+}
+
+func TestMarkersCoverRuleFolder(t *testing.T) {
+	root := t.TempDir()
+	val := strings.Repeat("x", 9)
+	for _, folder := range []string{"other", "srcrules"} {
+		dir := filepath.Join(root, "internal", folder)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		text := "see marker.invalid\ntoken: '" + val + "'\n"
+		if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	markers, _ := compile("marker[.]invalid")
+	got := strings.Join(scanSecrets(root, markers), "\n")
+	if !strings.Contains(got, "internal/srcrules/notes.md:1 contains a private marker") {
+		t.Errorf("a marker in the rules folder was missed: %q", got)
+	}
+	if !strings.Contains(got, "internal/other/notes.md:2 looks like a quoted secret") {
+		t.Errorf("a secret outside the rules folder was missed: %q", got)
+	}
+	if strings.Contains(got, "internal/srcrules/notes.md:2") {
+		t.Error("deliberate rule fixtures were reported as secrets")
 	}
 }

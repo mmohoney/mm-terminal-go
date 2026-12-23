@@ -22,6 +22,9 @@ type picker struct {
 }
 
 func (a *App) showPicker(p *picker) {
+	if a.prompt != nil {
+		return
+	}
 	p.items = p.source(string(p.q))
 	p.idx = min(p.idx, max(0, len(p.items)-1))
 	a.pick = p

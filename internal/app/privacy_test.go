@@ -102,12 +102,12 @@ func TestPrivacyInFlightRenew(t *testing.T) {
 	}
 	removed := store.Load() == nil
 	close(release)
+	close(logrelease)
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("renew did not finish")
 	}
-	close(logrelease)
 	auditWait(t, a)
 	if store.Load() != nil {
 		t.Errorf("renewal already running at logout recreated session, removed initially=%t, quitting=%t", removed, a.Quit)

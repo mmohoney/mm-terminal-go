@@ -80,7 +80,7 @@ func (a *App) shortcut(ev term.Event) bool {
 
 func (a *App) key(ev term.Event) {
 	if a.exitOnKey {
-		if a.loginBusy == 0 {
+		if !a.busy() || a.graceOver {
 			a.quit()
 		}
 		return
@@ -91,12 +91,12 @@ func (a *App) key(ev term.Event) {
 		}
 		return
 	}
-	if a.pick != nil {
+	if a.pick != nil && a.prompt == nil {
 		a.pickKey(ev)
 		return
 	}
 	a.sel.on = false
-	if a.selKey(ev) {
+	if a.prompt == nil && a.selKey(ev) {
 		return
 	}
 	if ev.VK == term.VKF1 {
@@ -110,7 +110,7 @@ func (a *App) key(ev term.Event) {
 	if a.shortcut(ev) {
 		return
 	}
-	if ev.Ctrl && (ev.VK == term.VKUp || ev.VK == term.VKDown) {
+	if a.prompt == nil && ev.Ctrl && (ev.VK == term.VKUp || ev.VK == term.VKDown) {
 		if a.over != nil {
 			return
 		}
@@ -528,8 +528,7 @@ func (a *App) logout() {
 	}
 	a.prompt, a.pick, a.over, a.confirm = nil, nil, nil, nil
 	if err := store.Forget(); err != nil {
-		a.setFlash("Could not remove the saved login ("+cells.Line(err.Error())+"). Delete the session file in your app data folder yourself. Press any key to exit.", 3600)
-		a.exitOnKey = true
+		a.holdForKey("Could not remove the saved login (" + cells.Line(err.Error()) + "). Delete the session file in your app data folder yourself. Press any key to exit.")
 		if cl != nil {
 			go func() { _ = cl.Logout() }()
 		}
@@ -544,8 +543,7 @@ func (a *App) logout() {
 		err := cl.Logout()
 		a.post(func() {
 			if err != nil {
-				a.setFlash("Signed out here, but the server did not confirm that the session ended ("+cells.Line(err.Error())+"). Revoke it under Security in your account settings. Press any key to exit.", 3600)
-				a.exitOnKey = true
+				a.holdForKey("Signed out here, but the server did not confirm that the session ended (" + cells.Line(err.Error()) + "). Revoke it under Security in your account settings. Press any key to exit.")
 				return
 			}
 			a.quitWhenIdle()

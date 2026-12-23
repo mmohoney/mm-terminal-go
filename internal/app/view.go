@@ -231,10 +231,11 @@ func (a *App) View() ([]string, int, int, bool) {
 		msgs = a.build(a.shown(), mw)
 	}
 	maxScroll := max(0, len(msgs)-bodyH)
-	if a.scroll > maxScroll {
-		a.scroll = maxScroll
+	scroll := min(a.scroll, maxScroll)
+	if a.prompt == nil {
+		a.scroll = scroll
 	}
-	end := len(msgs) - a.scroll
+	end := len(msgs) - scroll
 	start := max(0, end-bodyH)
 	vis := msgs[start:end]
 	pad := bodyH - len(vis)

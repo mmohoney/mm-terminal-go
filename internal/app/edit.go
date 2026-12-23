@@ -16,7 +16,7 @@ type comp struct {
 	text       string
 }
 
-var commandNames = []string{"/attach", "/detach", "/discard", "/dm", "/fav", "/help", "/join", "/leave", "/logout", "/members", "/mentions", "/mute", "/pins", "/quit", "/recover", "/retry", "/saved", "/search", "/set", "/team", "/theme", "/topic", "/typing"}
+var commandNames = []string{"/attach", "/detach", "/discard", "/dm", "/fav", "/help", "/join", "/leave", "/login", "/logout", "/members", "/mentions", "/mute", "/pins", "/quit", "/recover", "/retry", "/saved", "/search", "/set", "/team", "/theme", "/topic", "/typing"}
 
 func (a *App) applyComp() {
 	c := a.comp
