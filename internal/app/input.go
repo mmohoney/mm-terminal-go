@@ -137,6 +137,11 @@ func (a *App) key(ev term.Event) {
 		}
 	case ev.VK == term.VKBack && a.delSel():
 	case ev.VK == term.VKDel && a.delSel():
+	case ev.Ctrl && ev.Rune == 'a' && a.prompt == nil:
+		if len(a.input) > 0 {
+			a.isel = inputSel{on: true, a: 0, b: len(a.input), text: string(a.input)}
+			a.pos = len(a.input)
+		}
 	case ev.Ctrl && ev.Rune == 'x' && a.prompt == nil:
 		a.cutSel()
 	case ev.VK == term.VKBack:

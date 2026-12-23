@@ -241,3 +241,18 @@ func TestDoubleClickSelectsWordInMessages(t *testing.T) {
 		t.Fatalf("selected %q", got)
 	}
 }
+
+func TestCtrlASelectsAll(t *testing.T) {
+	a, x, _ := bare()
+	a.open(x)
+	a.input = []rune("one two\nthree")
+	a.pos = 3
+	a.key(term.Event{Kind: term.KeyEv, Ctrl: true, Rune: 'a'})
+	if a.inputSelText() != "one two\nthree" {
+		t.Fatalf("selected %q", a.inputSelText())
+	}
+	a.key(term.Event{Kind: term.KeyEv, Rune: 'x'})
+	if string(a.input) != "x" {
+		t.Fatalf("typing should replace everything: %q", string(a.input))
+	}
+}

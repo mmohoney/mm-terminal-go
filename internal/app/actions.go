@@ -780,6 +780,7 @@ func buildHelp() []string {
 		ent("Click a link", "open it in the browser"),
 		ent("Click in the message", "move the text cursor there; double-click selects a word (type over it, Ctrl+X cuts, Ctrl+C copies)"),
 		ent("Double-click text above", "select a word to copy"),
+		ent("Ctrl+A", "select everything in the message box"),
 		ent("Right-click, Ctrl+V", "paste"),
 		ent("Ctrl+E", "write the message in an external editor"),
 		ent("Ctrl+C twice", "quit (once if text is highlighted, it copies instead)"),
