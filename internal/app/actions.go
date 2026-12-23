@@ -82,6 +82,10 @@ func (a *App) mouse(ev term.Event) {
 		a.pasteClipboard()
 		return
 	}
+	if ev.Button == 1 && !ev.Move && !a.sel.drag && ev.Y >= a.H-a.inputHeight() && a.pick == nil {
+		a.clickInput(ev.X, ev.Y)
+		return
+	}
 	bodyH := a.H - a.inputHeight() - 2
 	inPane := ev.X >= a.paneX && ev.Y >= 1 && ev.Y <= bodyH
 	idx := a.visStart + (ev.Y - 1) - a.visPad
@@ -724,6 +728,7 @@ func buildHelp() []string {
 		ent("PgUp / PgDn, wheel", "scroll; older messages load at the top"),
 		ent("Drag, then Ctrl+C", "highlight text and copy it"),
 		ent("Click a link", "open it in the browser"),
+		ent("Click in the message", "move the text cursor there to fix a typo"),
 		ent("Right-click, Ctrl+V", "paste"),
 		ent("Ctrl+E", "write the message in an external editor"),
 		ent("Ctrl+C twice", "quit (once if text is highlighted, it copies instead)"),

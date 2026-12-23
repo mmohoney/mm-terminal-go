@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"tc/internal/api"
@@ -137,5 +138,52 @@ func TestUnreadCountsWhileUnfocused(t *testing.T) {
 	}
 	if x.Unread != 0 {
 		t.Fatal("a focused window at the bottom reads new messages at once")
+	}
+}
+
+func TestClickPlacesCursor(t *testing.T) {
+	a, x, _ := bare()
+	a.open(x)
+	click := func(col, row int) {
+		a.mouse(term.Event{Kind: term.MouseEv, Button: 1, X: col, Y: a.H - a.inputHeight() + row})
+	}
+	a.input = []rune("hello wrnog world")
+	a.pos = len(a.input)
+	click(2+9, 0)
+	if a.pos != 9 {
+		t.Fatalf("pos=%d want 9", a.pos)
+	}
+	click(0, 0)
+	if a.pos != 0 {
+		t.Fatalf("left margin should go to the start, pos=%d", a.pos)
+	}
+	click(90, 0)
+	if a.pos != len(a.input) {
+		t.Fatalf("past the end should go to the end, pos=%d", a.pos)
+	}
+	a.input = []rune("first line\nsecond line")
+	a.pos = len(a.input)
+	click(2+3, 0)
+	if a.pos != 3 {
+		t.Fatalf("multiline first row: %d", a.pos)
+	}
+	click(2+3, 1)
+	if a.pos != len("first line\n")+3 {
+		t.Fatalf("multiline second row: %d", a.pos)
+	}
+	a.W = 22
+	a.input = []rune(strings.Repeat("abcdefghij", 5))
+	a.pos = len(a.input)
+	ih := a.inputHeight()
+	a.mouse(term.Event{Kind: term.MouseEv, Button: 1, X: 2 + 5, Y: a.H - ih})
+	if a.pos < 5 || a.pos > 45 {
+		t.Fatalf("wrapped click: %d", a.pos)
+	}
+	a.input = []rune("typed 日本語 text")
+	a.W = 100
+	a.pos = 0
+	click(2+8, 0)
+	if string(a.input[a.pos:a.pos+1]) != "本" {
+		t.Fatalf("wide characters: pos=%d", a.pos)
 	}
 }

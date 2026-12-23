@@ -3,6 +3,7 @@ package app
 import (
 	"sort"
 	"strings"
+	"tc/internal/cells"
 	"unicode"
 
 	"tc/internal/emoji"
@@ -230,4 +231,60 @@ func (a *App) histMove(d int) {
 	}
 	a.input = []rune(a.hist[a.histIx])
 	a.pos = len(a.input)
+}
+
+func runeAtCol(s string, col int) int {
+	w, i := 0, 0
+	for _, r := range s {
+		c := cells.Rune(r)
+		if col < w+c {
+			return i
+		}
+		w += c
+		i++
+	}
+	return i
+}
+
+func (a *App) posAt(line, col int) int {
+	w := max(1, a.W-2)
+	text := string(a.input)
+	if a.prompt != nil && a.prompt.secret {
+		text = strings.Repeat("*", len(a.input))
+	}
+	off, li := 0, 0
+	for _, para := range strings.Split(text, "\n") {
+		s := para
+		for {
+			head, rest := cells.Split(s, w)
+			if li == line {
+				return min(len(a.input), off+runeAtCol(head, max(0, col)))
+			}
+			off += len([]rune(head))
+			li++
+			if rest == "" {
+				break
+			}
+			s = rest
+		}
+		off++
+	}
+	return len(a.input)
+}
+
+func (a *App) clickInput(x, y int) {
+	ih := a.inputHeight()
+	row := y - (a.H - ih)
+	a.sel.on = false
+	if a.prompt != nil {
+		text := string(a.input)
+		if a.prompt.secret {
+			text = strings.Repeat("*", len(a.input))
+		}
+		a.pos = min(len(a.input), runeAtCol(text, x-cells.Width(a.prompt.label)))
+		return
+	}
+	crow, _ := a.cursorPos(a.inputLines())
+	first := max(0, crow-ih+1)
+	a.pos = a.posAt(first+row, x-2)
 }
