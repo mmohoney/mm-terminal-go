@@ -187,3 +187,57 @@ func TestClickPlacesCursor(t *testing.T) {
 		t.Fatalf("wide characters: pos=%d", a.pos)
 	}
 }
+
+func TestDoubleClickSelectsWord(t *testing.T) {
+	a, x, _ := bare()
+	a.open(x)
+	a.input = []rune("hello wrnog world")
+	a.pos = len(a.input)
+	row := a.H - a.inputHeight()
+	a.mouse(term.Event{Kind: term.MouseEv, Button: 1, X: 2 + 8, Y: row})
+	a.mouse(term.Event{Kind: term.MouseEv, Button: -1, X: 2 + 8, Y: row})
+	a.mouse(term.Event{Kind: term.MouseEv, Button: 1, X: 2 + 8, Y: row})
+	if got := a.inputSelText(); got != "wrnog" {
+		t.Fatalf("selected %q", got)
+	}
+	rows, _, _, _ := a.View()
+	if !strings.Contains(rows[a.H-1], "\x1b[7mwrnog\x1b[0m") {
+		t.Fatalf("selection not drawn: %q", rows[a.H-1])
+	}
+	a.key(term.Event{Kind: term.KeyEv, Rune: 'w'})
+	a.key(term.Event{Kind: term.KeyEv, Rune: 'r'})
+	a.key(term.Event{Kind: term.KeyEv, Rune: 'o'})
+	a.key(term.Event{Kind: term.KeyEv, Rune: 'n'})
+	a.key(term.Event{Kind: term.KeyEv, Rune: 'g'})
+	if string(a.input) != "hello wrong world" || a.inputSelText() != "" {
+		t.Fatalf("typing should replace the selection: %q", string(a.input))
+	}
+	a.mouse(term.Event{Kind: term.MouseEv, Button: 1, X: 2 + 2, Y: row})
+	a.mouse(term.Event{Kind: term.MouseEv, Button: 1, X: 2 + 2, Y: row})
+	if a.inputSelText() != "hello" {
+		t.Fatalf("selected %q", a.inputSelText())
+	}
+	a.key(term.Event{Kind: term.KeyEv, VK: term.VKBack})
+	if string(a.input) != " wrong world" || a.pos != 0 {
+		t.Fatalf("backspace should delete the selection: %q pos=%d", string(a.input), a.pos)
+	}
+	a.mouse(term.Event{Kind: term.MouseEv, Button: 1, X: 2 + 40, Y: row})
+	a.mouse(term.Event{Kind: term.MouseEv, Button: 1, X: 2 + 40, Y: row})
+	if a.inputSelText() != "world" && a.inputSelText() != "" {
+		t.Fatalf("unexpected %q", a.inputSelText())
+	}
+}
+
+func TestDoubleClickSelectsWordInMessages(t *testing.T) {
+	a, x, _ := bare()
+	a.open(x)
+	a.msgs = []mline{{plain: "  hello brave world", w: 19}}
+	px := a.sideWidth() + 1
+	a.visStart, a.visPad, a.paneX, a.paneW = 0, 0, px, 70
+	a.mouse(term.Event{Kind: term.MouseEv, Button: 1, X: px + 10, Y: 1})
+	a.mouse(term.Event{Kind: term.MouseEv, Button: -1, X: px + 10, Y: 1})
+	a.mouse(term.Event{Kind: term.MouseEv, Button: 1, X: px + 10, Y: 1})
+	if got := a.selText(); got != "brave" {
+		t.Fatalf("selected %q", got)
+	}
+}

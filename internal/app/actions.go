@@ -23,6 +23,33 @@ func (a *App) pasteClipboard() {
 	}
 }
 
+func wordCells(plain string, col int) (int, int) {
+	rs := []rune(plain)
+	if col >= cells.Width(plain) {
+		return 0, 0
+	}
+	pos, w := 0, 0
+	for i, r := range rs {
+		c := cells.Rune(r)
+		if col < w+c || i == len(rs)-1 {
+			pos = i
+			break
+		}
+		w += c
+	}
+	if len(rs) == 0 || !isWordRune(rs[pos]) {
+		return 0, 0
+	}
+	lo, hi := pos, pos+1
+	for lo > 0 && isWordRune(rs[lo-1]) {
+		lo--
+	}
+	for hi < len(rs) && isWordRune(rs[hi]) {
+		hi++
+	}
+	return cells.Width(string(rs[:lo])), cells.Width(string(rs[:hi]))
+}
+
 func (a *App) selText() string {
 	r1, c1, r2, c2, ok := a.selRange()
 	if !ok {
@@ -44,6 +71,12 @@ func (a *App) selText() string {
 }
 
 func (a *App) copySelection() bool {
+	if s := a.inputSelText(); s != "" {
+		if sysx.CopyText(s) {
+			a.setFlash(fmt.Sprintf("Copied %d characters", len([]rune(s))), 3)
+		}
+		return true
+	}
 	s := a.selText()
 	if s == "" {
 		return false
@@ -82,8 +115,17 @@ func (a *App) mouse(ev term.Event) {
 		a.pasteClipboard()
 		return
 	}
+	double := false
+	if ev.Button == 1 && !ev.Move {
+		now := time.Now()
+		double = ev.Double || (now.Sub(a.lastClick.at) < 450*time.Millisecond && a.lastClick.x == ev.X && a.lastClick.y == ev.Y)
+		a.lastClick.at, a.lastClick.x, a.lastClick.y = now, ev.X, ev.Y
+		if double {
+			a.lastClick.at = time.Time{}
+		}
+	}
 	if ev.Button == 1 && !ev.Move && !a.sel.drag && ev.Y >= a.H-a.inputHeight() && a.pick == nil {
-		a.clickInput(ev.X, ev.Y)
+		a.clickInput(ev.X, ev.Y, double)
 		return
 	}
 	bodyH := a.H - a.inputHeight() - 2
@@ -99,6 +141,14 @@ func (a *App) mouse(ev term.Event) {
 				a.open(a.side[i].ch)
 			}
 			return
+		}
+		if double && inPane && idx >= 0 && idx < len(a.msgs) {
+			lo, hi := wordCells(a.msgs[idx].plain, col)
+			if hi > lo {
+				a.sel.on, a.sel.drag = true, false
+				a.sel.ar, a.sel.ac, a.sel.fr, a.sel.fc = idx, lo, idx, hi
+				return
+			}
 		}
 		if inPane && idx >= 0 && idx < len(a.msgs) {
 			a.sel.on, a.sel.drag = true, true
@@ -728,7 +778,8 @@ func buildHelp() []string {
 		ent("PgUp / PgDn, wheel", "scroll; older messages load at the top"),
 		ent("Drag, then Ctrl+C", "highlight text and copy it"),
 		ent("Click a link", "open it in the browser"),
-		ent("Click in the message", "move the text cursor there to fix a typo"),
+		ent("Click in the message", "move the text cursor there; double-click selects a word (type over it, Ctrl+X cuts, Ctrl+C copies)"),
+		ent("Double-click text above", "select a word to copy"),
 		ent("Right-click, Ctrl+V", "paste"),
 		ent("Ctrl+E", "write the message in an external editor"),
 		ent("Ctrl+C twice", "quit (once if text is highlighted, it copies instead)"),

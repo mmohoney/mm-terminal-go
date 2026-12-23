@@ -30,6 +30,7 @@ func (a *App) handle(ev term.Event) {
 }
 
 func (a *App) insert(rs []rune) {
+	a.delSel()
 	rs = []rune(strings.ReplaceAll(cells.Clean(string(rs)), "\t", "    "))
 	a.input = append(a.input[:a.pos], append(append([]rune{}, rs...), a.input[a.pos:]...)...)
 	a.pos += len(rs)
@@ -134,6 +135,10 @@ func (a *App) key(ev term.Event) {
 		} else {
 			a.complete(1)
 		}
+	case ev.VK == term.VKBack && a.delSel():
+	case ev.VK == term.VKDel && a.delSel():
+	case ev.Ctrl && ev.Rune == 'x' && a.prompt == nil:
+		a.cutSel()
 	case ev.VK == term.VKBack:
 		if ev.Ctrl {
 			a.deleteRange(a.wordLeft(a.pos), a.pos)
@@ -151,12 +156,14 @@ func (a *App) key(ev term.Event) {
 			a.input = append(a.input[:a.pos], a.input[a.pos+1:]...)
 		}
 	case ev.VK == term.VKLeft:
+		a.isel.on = false
 		if ev.Ctrl || ev.Alt {
 			a.pos = a.wordLeft(a.pos)
 		} else {
 			a.pos = max(0, a.pos-1)
 		}
 	case ev.VK == term.VKRight:
+		a.isel.on = false
 		if ev.Ctrl || ev.Alt {
 			a.pos = a.wordRight(a.pos)
 		} else {

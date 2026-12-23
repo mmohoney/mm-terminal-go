@@ -152,6 +152,11 @@ type App struct {
 	runEditor  func(string, string) error
 	focused    func() bool
 	focusSeen  bool
+	isel       inputSel
+	lastClick  struct {
+		at   time.Time
+		x, y int
+	}
 	focusState bool
 	exitOnKey  bool
 	title      string

@@ -24,23 +24,33 @@ func (a *App) sideWidth() int {
 }
 
 func (a *App) inputLines() []string {
+	l, _ := a.inputLayout()
+	return l
+}
+
+func (a *App) inputLayout() ([]string, []int) {
 	w := max(1, a.W-2)
 	text := string(a.input)
 	if a.prompt != nil && a.prompt.secret {
 		text = strings.Repeat("*", len(a.input))
 	}
 	var out []string
+	var starts []int
+	off := 0
 	for _, para := range strings.Split(text, "\n") {
 		for {
 			head, rest := cells.Split(para, w)
 			out = append(out, head)
+			starts = append(starts, off)
+			off += len([]rune(head))
 			if rest == "" {
 				break
 			}
 			para = rest
 		}
+		off++
 	}
-	return out
+	return out, starts
 }
 
 func (a *App) inputHeight() int {
@@ -343,7 +353,8 @@ func (a *App) View() ([]string, int, int, bool) {
 		}
 		return rows, cx, cy, true
 	}
-	lines := a.inputLines()
+	lines, starts := a.inputLayout()
+	lo, hi, hasSel := a.selBounds()
 	crow, ccol := a.cursorPos(lines)
 	first := max(0, crow-ih+1)
 	for i := 0; i < ih; i++ {
@@ -355,6 +366,13 @@ func (a *App) View() ([]string, int, int, bool) {
 		s := ""
 		if idx < len(lines) {
 			s = lines[idx]
+			if hasSel {
+				rs := []rune(s)
+				from, to := max(lo, starts[idx])-starts[idx], min(hi, starts[idx]+len(rs))-starts[idx]
+				if from < to {
+					s = string(rs[:from]) + sgr(string(rs[from:to]), "7") + string(rs[to:])
+				}
+			}
 		}
 		rows[H-ih+i] = pre + s
 	}

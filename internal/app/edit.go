@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 	"tc/internal/cells"
+	"tc/internal/sysx"
 	"unicode"
 
 	"tc/internal/emoji"
@@ -233,6 +234,69 @@ func (a *App) histMove(d int) {
 	a.pos = len(a.input)
 }
 
+type inputSel struct {
+	on   bool
+	a, b int
+	text string
+}
+
+func (a *App) selBounds() (int, int, bool) {
+	s := a.isel
+	if !s.on || s.text != string(a.input) {
+		return 0, 0, false
+	}
+	lo, hi := max(0, min(s.a, s.b)), min(len(a.input), max(s.a, s.b))
+	return lo, hi, lo < hi
+}
+
+func (a *App) inputSelText() string {
+	if lo, hi, ok := a.selBounds(); ok {
+		return string(a.input[lo:hi])
+	}
+	return ""
+}
+
+func (a *App) delSel() bool {
+	lo, hi, ok := a.selBounds()
+	a.isel.on = false
+	if !ok {
+		return false
+	}
+	a.input = append(append([]rune{}, a.input[:lo]...), a.input[hi:]...)
+	a.pos = lo
+	return true
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '\''
+}
+
+func (a *App) wordBounds(p int) (int, int) {
+	n := len(a.input)
+	if n == 0 {
+		return 0, 0
+	}
+	p = min(max(p, 0), n-1)
+	class := func(r rune) int {
+		switch {
+		case isWordRune(r):
+			return 1
+		case unicode.IsSpace(r):
+			return 0
+		}
+		return 2
+	}
+	c := class(a.input[p])
+	lo, hi := p, p+1
+	for lo > 0 && class(a.input[lo-1]) == c {
+		lo--
+	}
+	for hi < n && class(a.input[hi]) == c {
+		hi++
+	}
+	return lo, hi
+}
+
 func runeAtCol(s string, col int) int {
 	w, i := 0, 0
 	for _, r := range s {
@@ -272,10 +336,11 @@ func (a *App) posAt(line, col int) int {
 	return len(a.input)
 }
 
-func (a *App) clickInput(x, y int) {
+func (a *App) clickInput(x, y int, double bool) {
 	ih := a.inputHeight()
 	row := y - (a.H - ih)
 	a.sel.on = false
+	a.isel.on = false
 	if a.prompt != nil {
 		text := string(a.input)
 		if a.prompt.secret {
@@ -287,4 +352,20 @@ func (a *App) clickInput(x, y int) {
 	crow, _ := a.cursorPos(a.inputLines())
 	first := max(0, crow-ih+1)
 	a.pos = a.posAt(first+row, x-2)
+	if double && len(a.input) > 0 {
+		at := a.posAt(first+row, x-2)
+		if at >= len(a.input) {
+			at = len(a.input) - 1
+		}
+		lo, hi := a.wordBounds(at)
+		a.isel = inputSel{on: true, a: lo, b: hi, text: string(a.input)}
+		a.pos = hi
+	}
+}
+
+func (a *App) cutSel() {
+	if s := a.inputSelText(); s != "" {
+		sysx.CopyText(s)
+		a.delSel()
+	}
 }
